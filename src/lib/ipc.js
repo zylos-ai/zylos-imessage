@@ -62,6 +62,7 @@ export async function startIpcServer(handler, { socketPath = SOCKET_PATH } = {})
   const server = net.createServer((socket) => {
     let buffer = '';
     let handled = false;
+    let received = false;
 
     const respond = (payload) => {
       if (handled) return;
@@ -78,7 +79,7 @@ export async function startIpcServer(handler, { socketPath = SOCKET_PATH } = {})
     socket.on('error', () => { handled = true; });
 
     socket.on('data', (chunk) => {
-      if (handled) return;
+      if (handled || received) return;
       buffer += chunk;
       if (Buffer.byteLength(buffer, 'utf8') > MAX_FRAME_BYTES) {
         respond({ ok: false, error: 'request too large' });
@@ -96,6 +97,10 @@ export async function startIpcServer(handler, { socketPath = SOCKET_PATH } = {})
         return;
       }
 
+      // Multipart upload can outlive the idle framing timeout. The caller
+      // applies its own deadline and treats a missing reply as unconfirmed.
+      if (request?.type === 'sendAttachments') socket.setTimeout(0);
+      received = true;
       Promise.resolve()
         .then(() => handler(request))
         .then(result => respond(result ?? { ok: true }))

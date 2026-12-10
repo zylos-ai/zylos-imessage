@@ -18,6 +18,7 @@ import { createC4Sender } from './lib/c4.js';
 import { createDeduper, createRateLimiter } from './lib/dedupe.js';
 import { buildEndpoint } from './lib/endpoint.js';
 import { startIpcServer, closeIpcServer, SOCKET_PATH } from './lib/ipc.js';
+import { withAttachments } from './lib/outbound.js';
 import { redactId, redactSender } from './lib/redact.js';
 import { loadSpaces, saveSpaces, recordSpace } from './lib/spaces.js';
 import {
@@ -260,6 +261,7 @@ async function handleIpcRequest(request) {
     return { ok: true, connected: Boolean(client), owner: config.owner?.user_id || null };
   }
 
+  if (type === 'sendAttachments') return sendAttachments(request);
   if (type !== 'send') {
     return { ok: false, error: `unknown request type: ${type}` };
   }
@@ -277,6 +279,47 @@ async function handleIpcRequest(request) {
 
   const sent = await client.spectrum.send(space, client.text(body));
   return { ok: true, messageId: sent?.id ? String(sent.id) : null };
+}
+
+async function sendAttachments({ spaceId, chunks, attachments }) {
+  if (typeof spaceId !== 'string' || !spaceId ||
+      !Array.isArray(chunks) || !chunks.every(chunk => typeof chunk === 'string' && chunk.length)) {
+    return { ok: false, error: 'Invalid attachment send request' };
+  }
+  const photon = client;
+  if (!photon) return { ok: false, error: 'not connected to Photon' };
+
+  const messageIds = [];
+  try {
+    return await withAttachments(attachments, DATA_DIR, async files => {
+      const parts = files.map(({ handle, name }) => ({
+        build: async () => photon.attachment(await handle.readFile(), {
+          name, mimeType: 'application/octet-stream'
+        }).build()
+      }));
+      const last = chunks.at(-1);
+      if (last) parts.unshift(photon.text(last));
+      const message = parts.length === 1 ? parts[0] : photon.group(...parts);
+      const space = await photon.im.space.get(spaceId);
+      if (!space) return { ok: false, error: 'unknown space' };
+
+      try {
+        for (const body of chunks.slice(0, -1)) {
+          const sent = await photon.spectrum.send(space, photon.text(body));
+          if (sent?.id) messageIds.push(String(sent.id));
+          const delay = config.message?.chunkDelayMs ?? 600;
+          if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+        }
+        const sent = await photon.spectrum.send(space, message);
+        if (sent?.id) messageIds.push(String(sent.id));
+        return { ok: true, messageIds };
+      } catch {
+        return { ok: false, messageIds, error: 'Photon delivery unconfirmed. Check the conversation before retrying.' };
+      }
+    });
+  } catch {
+    return { ok: false, error: 'Attachment send could not be prepared' };
+  }
 }
 
 // ============================================================

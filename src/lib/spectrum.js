@@ -16,7 +16,7 @@
  * @param {string} opts.projectSecret
  * @param {string} [opts.logLevel]
  * @param {Function} [opts.importModule]  test seam
- * @returns {Promise<{spectrum: object, im: object, text: Function}>}
+ * @returns {Promise<{spectrum: object, im: object, text: Function, attachment: Function, group: Function}>}
  */
 export async function createSpectrumClient({
   projectId,
@@ -41,7 +41,7 @@ export async function createSpectrumClient({
     telemetry: false
   });
 
-  return { spectrum, im: imessage(spectrum), text: core.text };
+  return { spectrum, im: imessage(spectrum), text: core.text, attachment: core.attachment, group: core.group };
 }
 
 /** Pull plain text out of a Message's discriminated-union content. */

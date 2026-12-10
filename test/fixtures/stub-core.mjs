@@ -12,6 +12,25 @@ export function text(body) {
   return { type: 'text', text: body };
 }
 
+export function attachment(data, { name }) {
+  return { build: async () => ({ type: 'attachment', name, read: async () => data }) };
+}
+
+export function group(...items) {
+  return { type: 'group', items };
+}
+
+async function describe(content) {
+  const part = content.build ? await content.build() : content;
+  if (part.type === 'attachment') {
+    return { type: part.type, name: part.name, size: (await part.read()).length };
+  }
+  if (part.type === 'group') {
+    return { type: part.type, items: await Promise.all(part.items.map(describe)) };
+  }
+  return part;
+}
+
 export async function Spectrum({ projectId, projectSecret, providers, telemetry } = {}) {
   if (!projectId || !projectSecret) throw new Error('missing credentials');
 
@@ -51,7 +70,8 @@ export async function Spectrum({ projectId, projectSecret, providers, telemetry 
   return {
     messages,
     async send(space, content) {
-      record({ event: 'send', spaceId: space?.id ?? null, text: content?.text ?? null });
+      const sent = await describe(content);
+      record({ event: 'send', spaceId: space?.id ?? null, text: sent.text ?? null, content: sent });
       return { id: `sent-${Math.floor(performance.now() * 1000)}` };
     },
     async stop() {

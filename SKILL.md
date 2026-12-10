@@ -7,6 +7,11 @@ description: >
   Zylos, configuring the iMessage channel, or diagnosing its connection.
 type: communication
 
+c4:
+  delivery: stdin
+c4_capabilities:
+  attachments: true
+
 lifecycle:
   npm: true
   service:
@@ -147,8 +152,10 @@ echo "message text" | node scripts/send.js "<endpoint_id>"
 Endpoint shape: `<spaceId>|type:<dm|group>|msg:<messageId>|req:<correlationId>`.
 Only `spaceId` is required; the daemon rebuilds the Space from it.
 
-Attachments are not supported — an outbound `[MEDIA:*]` marker is rejected with
-an explicit error rather than sent as literal text.
+Send attachments per the comm-bridge rules. Files and the final chunk of the
+body go in one native iMessage. With no body, the files go in one message without
+a text part. Earlier chunks of a long body are sent in order before the files.
+Legacy `[MEDIA:*]` markers are rejected with an explicit error.
 
 ## Troubleshooting
 

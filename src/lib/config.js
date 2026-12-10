@@ -13,7 +13,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const HOME = process.env.HOME;
-export const DATA_DIR = path.join(HOME, 'zylos/components/imessage');
+export const DATA_DIR = process.env.ZYLOS_DATA_DIR === '/zylos/data'
+  ? '/zylos/data'
+  : path.join(HOME, 'zylos/components/imessage');
 export const CONFIG_PATH = path.join(DATA_DIR, 'config.json');
 export const ZYLOS_ENV_PATH = path.join(HOME, 'zylos/.env');
 

@@ -21,10 +21,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
+import { ipcRequest } from '../src/lib/ipc.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, '..');
 const ENTRY = path.join(REPO, 'src/index.js');
+const SEND = path.join(REPO, 'scripts/send.js');
 const LOADER = path.join(HERE, 'fixtures/stub-loader.mjs');
 
 const OWNER = '+15555550100';
@@ -127,6 +129,83 @@ async function stopDaemon(daemon) {
   daemon.child.kill('SIGTERM');
   return daemon.exited;
 }
+
+function sendPacket(env, fields) {
+  const packet = {
+    version: 1, c4_id: '9223372036854775807', channel: 'imessage',
+    endpoint_id: 'space-1', session_group: 'imessage', content: '', ...fields
+  };
+  const child = spawn(process.execPath, [SEND], {
+    env: { ...process.env, HOME: env.home },
+    stdio: ['pipe', 'pipe', 'pipe']
+  });
+  let output = '';
+  child.stdout.on('data', chunk => { output += chunk; });
+  child.stderr.on('data', chunk => { output += chunk; });
+  child.stdin.end(JSON.stringify(packet));
+  return new Promise(resolve => child.on('close', code => resolve({ code, output })));
+}
+
+test('Core packets deliver native iMessages and reject invalid attachments before sending', async () => {
+  const env = makeEnv({ message: { maxLength: 8, chunkDelayMs: 0 } }, { connections: [{ thenHang: true }] });
+  const daemon = startDaemon(env);
+  try {
+    await waitFor(() => /Listening for messages/.test(daemon.getOutput()), 'Photon stub to connect');
+    const dir = path.join(env.home, 'files');
+    fs.mkdirSync(dir);
+    const file = path.join(dir, 'image.png');
+    fs.writeFileSync(file, Buffer.alloc(1024 * 1024));
+    const image = { kind: 'image', path: file, name: 'image.png' };
+    const stageId = 'a'.repeat(32);
+    const stagedDir = path.join(env.dataDir, '.c4-outbound', stageId);
+    fs.mkdirSync(stagedDir, { recursive: true });
+    fs.writeFileSync(path.join(stagedDir, 'notes.txt'), 'notes');
+    const staged = { kind: 'file', path: `/zylos/data/.c4-outbound/${stageId}/notes.txt`, name: 'notes.txt' };
+
+    for (const fields of [
+      { content: 'plain' },
+      { content: 'one two three', attachments: [image] },
+      { attachments: [staged] },
+      { attachments: Array(10).fill(staged) }
+    ]) {
+      const result = await sendPacket(env, fields);
+      assert.equal(result.code, 0, result.output);
+    }
+    const sends = readJsonl(env.eventsPath).filter(event => event.event === 'send');
+    assert.equal(sends[0].text, 'plain');
+    assert.equal(sends[1].text, 'one two');
+    assert.deepEqual(sends[2].content, { type: 'group', items: [
+      { type: 'text', text: 'three' },
+      { type: 'attachment', name: 'image.png', size: 1024 * 1024 }
+    ] });
+    const filePart = { type: 'attachment', name: 'notes.txt', size: 5 };
+    assert.deepEqual(sends[3].content, filePart);
+    assert.deepEqual(sends[4].content, { type: 'group', items: Array(10).fill(filePart) });
+
+    for (const attachments of [
+      [], Array(11).fill(image),
+      [{ ...image, path: `${dir}/../files/image.png` }],
+      [{ ...image, path: `${dir}//image.png` }],
+      [{ ...staged, path: staged.path.replace(stageId, stageId.toUpperCase()) }],
+      [{ ...staged, path: staged.path.replace('notes.txt', 'other.txt') }],
+      [image, { ...image, path: path.join(dir, 'missing.png') }]
+    ]) {
+      const result = await sendPacket(env, { content: 'no send before checking files', attachments });
+      assert.equal(result.code, 1, result.output);
+    }
+    const linkedStageId = 'b'.repeat(32);
+    fs.symlinkSync(dir, path.join(env.dataDir, '.c4-outbound', linkedStageId));
+    const response = await ipcRequest({
+      type: 'sendAttachments', spaceId: 'space-1', chunks: [],
+      attachments: [{ ...image, path: `/zylos/data/.c4-outbound/${linkedStageId}/image.png` }]
+    }, { socketPath: path.join(env.dataDir, 'ipc.sock') });
+    assert.equal(response.ok, false);
+    assert.equal(readJsonl(env.eventsPath).filter(event => event.event === 'send').length, 5);
+  } finally {
+    await stopDaemon(daemon);
+    fs.rmSync(env.home, { recursive: true, force: true });
+  }
+});
 
 function dmFrom(senderId, text, { id = 'm1', direction = 'inbound', name = 'Somebody' } = {}) {
   return {
